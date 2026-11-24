@@ -26,7 +26,7 @@ export const requestJson = async (path, options = {}) => {
   const data = await parseJsonResponse(response);
 
   if (!response.ok) {
-    // Handle validation errors from Pydantic (422 responses)
+    // Handle structured validation errors (422 responses)
     if (data && Array.isArray(data.detail)) {
       const errorMessages = data.detail
         .map((err) => {

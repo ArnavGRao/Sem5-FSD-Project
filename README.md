@@ -100,6 +100,55 @@ Why this matters:
 
 Run these steps immediately after cloning and creating a branch.
 
+### MongoDB Installation (Linux & Windows)
+
+Skip this if you are using the included Dev Container (MongoDB 9.0 and `mongosh` are pre-installed and started automatically on `127.0.0.1:27017`).
+
+#### Linux (Ubuntu / Debian)
+
+1. Import the MongoDB GPG key and add the official MongoDB apt repository (replace `noble` with your distro codename, e.g. `jammy` for Ubuntu 22.04 or `trixie` for Debian 13, using `debian` instead of `ubuntu` on Debian):
+
+```bash
+sudo apt-get update && sudo apt-get install -y curl gnupg
+curl -fsSL https://pgp.mongodb.com/server-8.0.asc | sudo gpg -o /usr/share/keyrings/mongodb-server-8.0.gpg --dearmor
+echo "deb [ arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-8.0.gpg ] https://repo.mongodb.org/apt/ubuntu $(lsb_release -cs)/mongodb-org/8.0 multiverse" | sudo tee /etc/apt/sources.list.d/mongodb-org-8.0.list
+```
+
+2. Install MongoDB Community Server (includes `mongod` and `mongosh`) and start the service:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y mongodb-org
+sudo systemctl enable --now mongod
+```
+
+3. Verify MongoDB is running:
+
+```bash
+mongosh --quiet --eval "db.adminCommand({ ping: 1 })"
+```
+
+#### Windows
+
+1. Install MongoDB Community Server and MongoDB Shell (`mongosh`) via `winget` in PowerShell (or download the `.msi` installers from the official MongoDB Download Center with **Install MongoDB as a Service** enabled):
+
+```powershell
+winget install MongoDB.Server
+winget install MongoDB.Shell
+```
+
+2. Start the Windows service if it is not already running (Administrator PowerShell):
+
+```powershell
+net start MongoDB
+```
+
+3. Open a new terminal (so `PATH` refreshes) and verify the connection:
+
+```powershell
+mongosh --quiet --eval "db.adminCommand({ ping: 1 })"
+```
+
 ### Frontend Setup
 
 1. **Go to the frontend directory:**
@@ -118,7 +167,7 @@ What this does:
 - Downloads all frontend packages listed in package.json.
 - Creates node_modules needed to run/build the frontend.
 
-### Backend Setup
+### Backend Setup (Node.js + Express)
 
 1. **Return to project root (if needed), then enter backend:**
 
@@ -126,42 +175,38 @@ What this does:
 cd backend
 ```
 
-2. **Create a virtual environment named myenv:**
+2. **Install Node.js dependencies:**
 
 ```bash
-python3 -m venv myenv
+npm install
 ```
 
-3. **Activate the virtual environment:**
+3. **Configure environment variables:**
 
-```bash
-source myenv/bin/activate
-```
+Copy `backend/.env.example` to `backend/.env` and update `PORT`, `MONGO_URI`, or `MONGO_DB_NAME` if needed (defaults to `8000`, `mongodb://127.0.0.1:27017`, and `UPI_System`).
 
-4. **Configure environment variables:**
-
-Copy `backend/.env.example` to `backend/.env` and update `MONGO_URI` / `MONGO_DB_NAME` if needed (defaults to `mongodb://127.0.0.1:27017` and `UPI_System`).
-
-5. **Initialize MongoDB schema, validators, indexes, and view:**
+4. **Initialize MongoDB schema, validators, indexes, and view:**
 
 ```bash
 mongosh --file ../database/init_mongodb.js
 ```
 
-6. **Install dependencies from requirements.txt:**
+5. **Run the Express backend server:**
 
 ```bash
-pip install -r requirements.txt
+npm run dev
 ```
 
-What this does:
-- Keeps Python dependencies isolated to this project.
-- Installs all backend packages required to run the FastAPI + MongoDB API.
-
-7. **Run the backend server:**
+Or for production mode:
 
 ```bash
-uvicorn app.main:app --reload --port 8000
+npm start
+```
+
+6. **Run backend tests:**
+
+```bash
+npm test
 ```
 
 ---
@@ -190,7 +235,7 @@ Endpoints:
 - `POST /api/transactions/hidden`
 
 Description:
-Retrieves a user's transaction history using a MongoDB read-only view (`vw_user_transaction_history`). Instead of joining accounts in Python, the backend queries the view backed by a `$lookup` aggregation pipeline and filters out transactions stored in the account's `hidden_transaction_ids` array.
+Retrieves a user's transaction history using a MongoDB read-only view (`vw_user_transaction_history`). Instead of joining accounts in application code, the backend queries the view backed by a `$lookup` aggregation pipeline and filters out transactions stored in the account's `hidden_transaction_ids` array.
 
 Implementation:
 - A MongoDB view named `vw_user_transaction_history` joins `transactions` with `accounts` twice to expose `sender_vpa` and `receiver_vpa`.
