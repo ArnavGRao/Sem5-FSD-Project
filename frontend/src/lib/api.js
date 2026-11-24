@@ -62,7 +62,7 @@ export const buildAccountVpa = (mobileNumber, accountType = 'personal', accountI
 
 /**
  * Fetch all accounts for a user
- * @param {number} userId - The user ID
+ * @param {string} userId - The user ID
  * @returns {Promise<Array>} Array of account objects
  */
 export const fetchUserAccounts = async (userId) => {
@@ -85,7 +85,7 @@ export const transferMoney = async (transferData) => {
 };
 
 /**
- * Fetch transaction history for a VPA
+ * Fetch visible transaction history for a VPA (backed by MongoDB view)
  * @param {string} vpa - Sender/receiver VPA
  * @returns {Promise<Array>} Array of transaction records
  */
@@ -96,6 +96,50 @@ export const fetchTransactionHistory = async (vpa) => {
 
   const params = new URLSearchParams({ vpa });
   return requestJson(`/api/transactions/history/?${params.toString()}`);
+};
+
+/**
+ * Hide selected transactions for a VPA after backend password validation
+ * @param {object} payload - { vpa, password, transactionIds }
+ * @returns {Promise<object>} Hide result
+ */
+export const hideTransactionsApi = async ({ vpa, password, transactionIds }) => {
+  return requestJson('/api/transactions/hide', {
+    method: 'POST',
+    body: JSON.stringify({
+      vpa,
+      password,
+      transaction_ids: transactionIds,
+    }),
+  });
+};
+
+/**
+ * Unhide selected transactions for a VPA after backend password validation
+ * @param {object} payload - { vpa, password, transactionIds }
+ * @returns {Promise<object>} Unhide result
+ */
+export const unhideTransactionsApi = async ({ vpa, password, transactionIds }) => {
+  return requestJson('/api/transactions/unhide', {
+    method: 'POST',
+    body: JSON.stringify({
+      vpa,
+      password,
+      transaction_ids: transactionIds,
+    }),
+  });
+};
+
+/**
+ * Fetch hidden transactions for a VPA after backend password validation
+ * @param {object} payload - { vpa, password }
+ * @returns {Promise<Array>} Array of hidden transaction records
+ */
+export const fetchHiddenTransactions = async ({ vpa, password }) => {
+  return requestJson('/api/transactions/hidden', {
+    method: 'POST',
+    body: JSON.stringify({ vpa, password }),
+  });
 };
 
 /**
@@ -133,7 +177,7 @@ export const createAccount = async (accountData) => {
 
 /**
  * Add balance to an account (testing feature)
- * @param {number} accountId - The account ID
+ * @param {string} accountId - The account ID
  * @param {number} amount - Amount to add
  * @returns {Promise<object>} Updated account balance
  */
@@ -149,7 +193,7 @@ export const addBalanceToAccount = async (accountId, amount) => {
 
 /**
  * Fetch current account details including balance
- * @param {number} accountId - The account ID
+ * @param {string} accountId - The account ID
  * @returns {Promise<object>} Account details with current balance
  */
 export const getAccountDetails = async (accountId) => {

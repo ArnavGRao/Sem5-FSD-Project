@@ -1,28 +1,35 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import Breadcrumb from '../components/Breadcrumb';
 import { useUser } from '../context/UserContext';
 import { useToast } from '../context/ToastContext';
-import { fetchTransactionHistory, verifyUserPassword } from '../lib/api';
-import { getHiddenTransactionIds, hideTransactions, unhideTransaction } from '../lib/transactionPrivacy';
+import {
+  fetchHiddenTransactions,
+  fetchTransactionHistory,
+  hideTransactionsApi,
+  unhideTransactionsApi,
+  verifyUserPassword,
+} from '../lib/api';
 
 const History = () => {
   const navigate = useNavigate();
   const { user } = useUser();
   const { showError, showSuccess } = useToast();
   const [transactions, setTransactions] = useState([]);
+  const [hiddenTransactions, setHiddenTransactions] = useState([]);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
-  const [hiddenTransactionIds, setHiddenTransactionIds] = useState([]);
   const [isHiddenView, setIsHiddenView] = useState(false);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [selectedToHide, setSelectedToHide] = useState([]);
+  const [verifiedPassword, setVerifiedPassword] = useState('');
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [passwordAction, setPasswordAction] = useState(null);
   const [isVerifyingPassword, setIsVerifyingPassword] = useState(false);
+  const [isUpdatingPrivacy, setIsUpdatingPrivacy] = useState(false);
 
   const accounts = Array.isArray(user?.accounts) ? user.accounts : [];
   const activeAccount =
@@ -30,52 +37,47 @@ const History = () => {
     accounts[0] ||
     null;
 
-  useEffect(() => {
-    setHiddenTransactionIds(getHiddenTransactionIds(user?.id, activeAccount?.vpa));
-  }, [user?.id, activeAccount?.vpa]);
+  const loadHistory = useCallback(async () => {
+    if (!activeAccount?.vpa) {
+      setTransactions([]);
+      return;
+    }
 
-  useEffect(() => {
-    const loadHistory = async () => {
-      if (!activeAccount?.vpa) {
-        setTransactions([]);
-        return;
-      }
-
-      setLoading(true);
-      try {
-        const data = await fetchTransactionHistory(activeAccount.vpa);
-        setTransactions(Array.isArray(data) ? data : []);
-      } catch {
-        setTransactions([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    loadHistory();
+    setLoading(true);
+    try {
+      const data = await fetchTransactionHistory(activeAccount.vpa);
+      setTransactions(Array.isArray(data) ? data : []);
+    } catch {
+      setTransactions([]);
+    } finally {
+      setLoading(false);
+    }
   }, [activeAccount?.vpa]);
 
-  const baseVisibleTransactions = useMemo(
-    () => transactions.filter((txn) => !(String(txn.status || '').toUpperCase() === 'FAILED' && txn.type === 'CREDIT')),
-    [transactions]
-  );
+  useEffect(() => {
+    setIsHiddenView(false);
+    setIsSelectionMode(false);
+    setSelectedToHide([]);
+    setHiddenTransactions([]);
+    setVerifiedPassword('');
+    loadHistory();
+  }, [loadHistory]);
 
-  const hiddenIdSet = useMemo(
-    () => new Set((hiddenTransactionIds || []).map((id) => String(id))),
-    [hiddenTransactionIds]
+  const filterOutReceiverFailed = (items) => (
+    items.filter((txn) => !(String(txn.status || '').toUpperCase() === 'FAILED' && txn.type === 'CREDIT'))
   );
 
   const visibleTransactions = useMemo(
-    () => baseVisibleTransactions.filter((txn) => !hiddenIdSet.has(String(txn.transaction_id))),
-    [baseVisibleTransactions, hiddenIdSet]
+    () => filterOutReceiverFailed(transactions),
+    [transactions]
   );
 
-  const hiddenTransactions = useMemo(
-    () => baseVisibleTransactions.filter((txn) => hiddenIdSet.has(String(txn.transaction_id))),
-    [baseVisibleTransactions, hiddenIdSet]
+  const visibleHiddenTransactions = useMemo(
+    () => filterOutReceiverFailed(hiddenTransactions),
+    [hiddenTransactions]
   );
 
-  const transactionsForView = isHiddenView ? hiddenTransactions : visibleTransactions;
+  const transactionsForView = isHiddenView ? visibleHiddenTransactions : visibleTransactions;
 
   const filteredTransactions = useMemo(() => {
     if (filter === 'sent') {
@@ -136,22 +138,6 @@ const History = () => {
     setIsVerifyingPassword(false);
   };
 
-  const verifyPasswordForCurrentUser = async (password) => {
-    if (!password) {
-      showError('Password is required');
-      return false;
-    }
-
-    const identifier = user?.mobileNumber || activeAccount?.vpa;
-    const verified = await verifyUserPassword({ identifier, password });
-    if (!verified) {
-      showError('Invalid password');
-      return false;
-    }
-
-    return true;
-  };
-
   const openPasswordModal = (action) => {
     setPasswordAction(action);
     setPasswordInput('');
@@ -165,49 +151,91 @@ const History = () => {
       return;
     }
 
-    setIsVerifyingPassword(true);
-    const ok = await verifyPasswordForCurrentUser(trimmedPassword);
-    if (!ok) {
-      setIsVerifyingPassword(false);
+    if (!activeAccount?.vpa) {
+      showError('No active account selected');
       return;
     }
 
-    if (passwordAction === 'hide') {
-      setIsSelectionMode(true);
-      setSelectedToHide([]);
-    }
+    setIsVerifyingPassword(true);
+    try {
+      if (passwordAction === 'hide') {
+        const identifier = user?.mobileNumber || activeAccount.vpa;
+        const ok = await verifyUserPassword({ identifier, password: trimmedPassword });
+        if (!ok) {
+          showError('Invalid password');
+          setIsVerifyingPassword(false);
+          return;
+        }
+        setVerifiedPassword(trimmedPassword);
+        setIsSelectionMode(true);
+        setSelectedToHide([]);
+        closePasswordModal();
+        return;
+      }
 
-    if (passwordAction === 'hidden') {
-      setIsHiddenView(true);
-      setIsSelectionMode(false);
-      setSelectedToHide([]);
+      if (passwordAction === 'hidden') {
+        const hidden = await fetchHiddenTransactions({
+          vpa: activeAccount.vpa,
+          password: trimmedPassword,
+        });
+        setHiddenTransactions(Array.isArray(hidden) ? hidden : []);
+        setVerifiedPassword(trimmedPassword);
+        setIsHiddenView(true);
+        setIsSelectionMode(false);
+        setSelectedToHide([]);
+        closePasswordModal();
+      }
+    } catch (err) {
+      showError(err.message || 'Invalid password');
+      setIsVerifyingPassword(false);
     }
-
-    closePasswordModal();
   };
 
-  const handleEnableSelectionMode = async () => {
+  const handleEnableSelectionMode = () => {
     openPasswordModal('hide');
   };
 
-  const handleHideSelected = () => {
+  const handleHideSelected = async () => {
     if (selectedToHide.length === 0) {
       showError('Select at least one transaction to hide');
       return;
     }
 
-    const next = hideTransactions(user?.id, activeAccount?.vpa, selectedToHide);
-    setHiddenTransactionIds(next);
-    setSelectedToHide([]);
-    setIsSelectionMode(false);
-    showSuccess(`${selectedToHide.length} transaction(s) hidden`);
+    if (!activeAccount?.vpa || !verifiedPassword) {
+      showError('Please verify your password again');
+      openPasswordModal('hide');
+      return;
+    }
+
+    setIsUpdatingPrivacy(true);
+    try {
+      const count = selectedToHide.length;
+      await hideTransactionsApi({
+        vpa: activeAccount.vpa,
+        password: verifiedPassword,
+        transactionIds: selectedToHide,
+      });
+      const hiddenSet = new Set(selectedToHide.map(String));
+      setTransactions((prev) => prev.filter((txn) => !hiddenSet.has(String(txn.transaction_id))));
+      setSelectedToHide([]);
+      setIsSelectionMode(false);
+      setVerifiedPassword('');
+      showSuccess(`${count} transaction(s) hidden`);
+    } catch (err) {
+      showError(err.message || 'Failed to hide transactions');
+    } finally {
+      setIsUpdatingPrivacy(false);
+    }
   };
 
-  const handleToggleHiddenView = async () => {
+  const handleToggleHiddenView = () => {
     if (isHiddenView) {
       setIsHiddenView(false);
       setIsSelectionMode(false);
       setSelectedToHide([]);
+      setHiddenTransactions([]);
+      setVerifiedPassword('');
+      loadHistory();
       return;
     }
 
@@ -223,10 +251,27 @@ const History = () => {
     ));
   };
 
-  const handleUnhide = (transactionId) => {
-    const next = unhideTransaction(user?.id, activeAccount?.vpa, transactionId);
-    setHiddenTransactionIds(next);
-    showSuccess('Transaction unhidden');
+  const handleUnhide = async (transactionId) => {
+    if (!activeAccount?.vpa || !verifiedPassword) {
+      showError('Please verify your password again');
+      openPasswordModal('hidden');
+      return;
+    }
+
+    setIsUpdatingPrivacy(true);
+    try {
+      await unhideTransactionsApi({
+        vpa: activeAccount.vpa,
+        password: verifiedPassword,
+        transactionIds: [String(transactionId)],
+      });
+      setHiddenTransactions((prev) => prev.filter((txn) => String(txn.transaction_id) !== String(transactionId)));
+      showSuccess('Transaction unhidden');
+    } catch (err) {
+      showError(err.message || 'Failed to unhide transaction');
+    } finally {
+      setIsUpdatingPrivacy(false);
+    }
   };
 
   return (
@@ -302,13 +347,18 @@ const History = () => {
               {!isHiddenView && (
                 isSelectionMode ? (
                   <div className="flex items-center gap-2">
-                    <button onClick={handleHideSelected} className="btn-brand px-4 py-2 text-sm">
-                      Hide Selected ({selectedToHide.length})
+                    <button
+                      onClick={handleHideSelected}
+                      disabled={isUpdatingPrivacy}
+                      className="btn-brand px-4 py-2 text-sm disabled:opacity-60"
+                    >
+                      {isUpdatingPrivacy ? 'Hiding...' : `Hide Selected (${selectedToHide.length})`}
                     </button>
                     <button
                       onClick={() => {
                         setIsSelectionMode(false);
                         setSelectedToHide([]);
+                        setVerifiedPassword('');
                       }}
                       className="btn-soft px-4 py-2 text-sm"
                     >
@@ -385,7 +435,8 @@ const History = () => {
                       {isHiddenView && (
                         <button
                           onClick={() => handleUnhide(txn.transaction_id)}
-                          className="mt-1 text-xs font-semibold text-cyan-700 hover:text-cyan-800"
+                          disabled={isUpdatingPrivacy}
+                          className="mt-1 text-xs font-semibold text-cyan-700 hover:text-cyan-800 disabled:opacity-50"
                         >
                           Unhide
                         </button>

@@ -4,7 +4,6 @@ import { useUser } from '../context/UserContext';
 import { useToast } from '../context/ToastContext';
 import Breadcrumb from '../components/Breadcrumb';
 import { buildAccountVpa, requestJson, addBalanceToAccount, getAccountDetails, fetchTransactionHistory } from '../lib/api';
-import { getHiddenTransactionIds } from '../lib/transactionPrivacy';
 
 const Dashboard = () => {
   const navigate = useNavigate();
@@ -88,13 +87,8 @@ const Dashboard = () => {
       setRecentLoading(true);
       try {
         const history = await fetchTransactionHistory(activeAccount.vpa);
-        const hiddenIds = new Set(getHiddenTransactionIds(user?.id, activeAccount?.vpa));
         const visibleHistory = Array.isArray(history)
-          ? history.filter((txn) => {
-              const isReceiverFailed = String(txn.status || '').toUpperCase() === 'FAILED' && txn.type === 'CREDIT';
-              const isHidden = hiddenIds.has(String(txn.transaction_id));
-              return !isReceiverFailed && !isHidden;
-            })
+          ? history.filter((txn) => !(String(txn.status || '').toUpperCase() === 'FAILED' && txn.type === 'CREDIT'))
           : [];
         setRecentTransactions(visibleHistory.slice(0, 4));
       } catch {
@@ -105,7 +99,7 @@ const Dashboard = () => {
     };
 
     loadRecentTransactions();
-  }, [activeAccount?.vpa, user?.id]);
+  }, [activeAccount?.vpa]);
 
   const formatCurrency = (amount) => {
     const value = Number(amount || 0);
