@@ -1,147 +1,57 @@
-# MariaDB setup for Windows
+# MongoDB Database Setup
 
-This folder contains the database schema for the project in [db_schema.sql](db_schema.sql). The schema was exported from MariaDB and is intended to be imported into a local MariaDB server on Windows.
+This folder contains the MongoDB initialization script [init_mongodb.js](init_mongodb.js) for the UPI Transaction System (`UPI_System` database).
 
-## What you need
+## SRS Feature Mapping (SQL to MongoDB)
 
-- Windows 10 or Windows 11
-- Administrator access to install software
-- The schema file in this folder: [db_schema.sql](db_schema.sql)
-- A terminal, such as Command Prompt, PowerShell, or Windows Terminal
+| SRS Requirement | Original SQL Mechanism | MongoDB Implementation |
+| --- | --- | --- |
+| **FRA.1** Unique VPA & Mobile | `UNIQUE` constraints | Unique indexes `uniq_accounts_vpa` and `uniq_users_mobile_number` |
+| **FRA.2** Non-negative Balance & Positive Amount | `CHECK (balance >= 0.00)` | Collection-level `$jsonSchema` validators (`validationLevel: "strict"`, `validationAction: "error"`) with `Decimal128` (`balance >= 0.00`, `amount > 0.00`) |
+| **FRA.3** Referential Integrity (`ON DELETE RESTRICT`) | Foreign keys | `ObjectId` references (`accounts.user_id`, `transactions.sender_account_id`, `transactions.receiver_account_id`) validated before writes and guarded in `delete_user` |
+| **FRB.1 / FRB.2** Atomic & Concurrency-Safe Transfers | Stored procedure + SQL transactions | Two-phase commit with atomic single-document conditional `$inc` (`balance >= amount`), `pending_transactions` idempotency markers, and compensating rollback (works on standalone MongoDB without a replica set) |
+| **FRC.1 / FRC.2** Audit Trail & `last_active` Triggers | `AFTER INSERT` / `AFTER UPDATE` triggers | Centralized service write hooks recording `transaction_audit_logs` (`Created` / `Updated`) and updating `users.last_active` on account creation, transaction creation, and status transitions |
+| **FRD.2 / NFRA.2** Transaction History View | SQL `VIEW` | Native MongoDB read-only View `vw_user_transaction_history` backed by `$lookup` aggregation pipeline |
+| **FRD.3 / FRD.4** Password-Protected Hidden Transactions | Backend privacy endpoints | Per-account `hidden_transaction_ids` array in `accounts` updated via `$addToSet`/`$pull` only after bcrypt password verification (`/api/transactions/hide`, `/unhide`, `/hidden`) |
+| **NFRA.1** Query Indexing | Non-clustered indexes | Indexes on `accounts.vpa`, `accounts.user_id`, `transactions.(sender_account_id, created_at)`, `transactions.(receiver_account_id, created_at)`, and `transaction_audit_logs.(transaction_id, logged_at)` |
+| **NFRB.2** Credential Security | Bcrypt hashes | Bcrypt hashing and verification (`bcrypt`) with no plain-text storage |
+| **NFRD.1** Durability | InnoDB commits | WiredTiger storage engine with durable write concern (`w="majority"`, `j=True`) |
 
-## 1. Download MariaDB
+## Initialize MongoDB
 
-1. Open the official MariaDB downloads page: https://mariadb.org/download/
-2. Choose the Windows installer for the latest stable MariaDB Server release.
-3. Download the MSI installer to your computer.
+### 1. Ensure `mongod` is running
 
-If you prefer a graphical database client, you can also install one later, but it is not required. MariaDB includes the command line tools needed to import the schema.
+In the devcontainer, MongoDB starts automatically on `127.0.0.1:27017`. You can verify with:
 
-## 2. Install MariaDB on Windows
-
-1. Run the downloaded `.msi` installer.
-2. Accept the license terms.
-3. Choose the default installation path unless you have a specific reason to change it.
-4. Select the server version recommended by the installer.
-5. Keep the MariaDB service option enabled so Windows can start the database automatically.
-6. Set the root password when prompted and store it safely. This is the password you will use later to connect to MariaDB.
-7. Finish the installation.
-
-During installation, note the port number. The default MariaDB port is `3306`.
-
-## 3. Confirm MariaDB is running
-
-After installation, open Services in Windows and check that the MariaDB service is running.
-
-You can also verify it from a terminal:
-
-```powershell
-mysql --version
+```bash
+mongosh --quiet --eval "db.adminCommand({ ping: 1 })"
 ```
 
-If the command is not found, open a new terminal after installation or add the MariaDB `bin` folder to your `PATH`. The installer usually offers an option to do this automatically.
+### 2. Run the initialization script
 
-## 4. Create the database
+From the repository root:
 
-The schema dump uses the database name `UPI_System`. Create it before importing the schema.
-
-Open PowerShell or Command Prompt and run:
-
-```powershell
-mysql -u root -p
+```bash
+mongosh --file database/init_mongodb.js
 ```
 
-Enter the root password you created during installation, then run:
+To target a different database name, set `MONGO_DB_NAME`:
 
-```sql
-CREATE DATABASE UPI_System;
-EXIT;
+```bash
+MONGO_DB_NAME=UPI_System mongosh --file database/init_mongodb.js
 ```
 
-If the database already exists, you can skip this step.
+The FastAPI backend also runs `ensure_database_setup()` idempotently at startup, so validators, indexes, and the view stay aligned automatically.
 
-## 5. Import the schema
+### 3. Verify collections, indexes, and view
 
-From the same folder as `db_schema.sql`, run:
-
-```powershell
-mysql -u root -p UPI_System < db_schema.sql
+```bash
+mongosh UPI_System --eval "printjson(db.getCollectionNames()); printjson(db.accounts.getIndexes()); printjson(db.transactions.getIndexes())"
 ```
 
-If you are not in this folder, either change directories first or use the full path to the file. Example:
-
-```powershell
-mysql -u root -p UPI_System < "C:\path\to\DBMS Project\database\db_schema.sql"
-```
-
-This creates the tables defined in the dump, including:
-
-- `Users`
-- `Accounts`
-- `Transactions`
-- `Transaction_Audit_Log`
-
-## 6. Verify the import
-
-Log in to MariaDB and confirm that the tables exist:
-
-```powershell
-mysql -u root -p UPI_System
-```
-
-Then run:
-
-```sql
-SHOW TABLES;
-DESCRIBE Users;
-DESCRIBE Accounts;
-DESCRIBE Transactions;
-DESCRIBE Transaction_Audit_Log;
-```
-
-If those commands return table definitions without errors, the schema was imported successfully.
-
-## 7. Optional: use a GUI client
-
-If you prefer a graphical tool, install one of these clients:
-
-- HeidiSQL
-- DBeaver
-- MySQL Workbench
-
-Connect using these values:
-
-- Host: `localhost`
-- Port: `3306`
-- User: `root`
-- Password: the root password you created during installation
-- Database: `UPI_System`
-
-Then import the schema by opening [db_schema.sql](db_schema.sql) and running it against the `UPI_System` database.
-
-## 8. Common issues
-
-### `mysql` is not recognized
-
-The MariaDB `bin` folder is not on your `PATH`. Add the MariaDB installation directory to `PATH`, then open a new terminal and try again.
-
-### Access denied for user `root`
-
-Check that you are using the correct root password you created during MariaDB installation. If needed, rerun the MariaDB installer or reset the password using MariaDB's recovery instructions.
-
-### Foreign key errors during import
-
-Import the schema from the provided dump without editing table order. The dump already contains the required table creation order and foreign key statements.
-
-### Port `3306` already in use
-
-Another database server may already be running on that port. Stop the conflicting service or install MariaDB on a different port.
-
-## 9. Quick recap
-
-1. Install MariaDB on Windows.
-2. Create the `UPI_System` database.
-3. Import [db_schema.sql](db_schema.sql).
-4. Verify the tables were created.
-
-That is enough to get the project database ready for local development.
+Expected collections and view:
+- `users`
+- `accounts`
+- `transactions`
+- `transaction_audit_logs`
+- `vw_user_transaction_history` (MongoDB View)

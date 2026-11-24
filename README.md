@@ -138,7 +138,17 @@ python3 -m venv myenv
 source myenv/bin/activate
 ```
 
-4. **Install dependencies from requirements.txt:**
+4. **Configure environment variables:**
+
+Copy `backend/.env.example` to `backend/.env` and update `MONGO_URI` / `MONGO_DB_NAME` if needed (defaults to `mongodb://127.0.0.1:27017` and `UPI_System`).
+
+5. **Initialize MongoDB schema, validators, indexes, and view:**
+
+```bash
+mongosh --file ../database/init_mongodb.js
+```
+
+6. **Install dependencies from requirements.txt:**
 
 ```bash
 pip install -r requirements.txt
@@ -146,7 +156,13 @@ pip install -r requirements.txt
 
 What this does:
 - Keeps Python dependencies isolated to this project.
-- Installs all backend packages required to run the API.
+- Installs all backend packages required to run the FastAPI + MongoDB API.
+
+7. **Run the backend server:**
+
+```bash
+uvicorn app.main:app --reload --port 8000
+```
 
 ---
 
@@ -165,39 +181,32 @@ git push origin feature/<short-description>
 
 Then update or create your Pull Request on GitHub.
 
-# Task 6: Transaction History API
+# Transaction History & Privacy API (MongoDB View)
 
-Endpoint:
-GET /api/transactions/history/{vpa}
+Endpoints:
+- `GET /api/transactions/history/?vpa={vpa}` (and legacy `GET /api/transactions/history/{vpa}`)
+- `POST /api/transactions/hide`
+- `POST /api/transactions/unhide`
+- `POST /api/transactions/hidden`
 
 Description:
-Retrieves a user's transaction history using a database view. Instead of performing JOIN operations in the backend, the system queries a pre-defined database view that already combines transaction and account data.
+Retrieves a user's transaction history using a MongoDB read-only view (`vw_user_transaction_history`). Instead of joining accounts in Python, the backend queries the view backed by a `$lookup` aggregation pipeline and filters out transactions stored in the account's `hidden_transaction_ids` array.
 
 Implementation:
-- A database view named vw_User_Transaction_History is created.
-- The view joins Transactions with Accounts twice to expose sender_vpa and receiver_vpa.
-- The backend queries this view using parameterized SQL.
-- Results are sorted in descending order of created_at (latest first).
+- A MongoDB view named `vw_user_transaction_history` joins `transactions` with `accounts` twice to expose `sender_vpa` and `receiver_vpa`.
+- Queries filter on indexed `sender_account_id` and `receiver_account_id` fields so MongoDB pushes the filter before `$lookup` and performs an index scan (`IXSCAN`).
+- Results are sorted in descending order of `created_at` (latest first).
+- Hiding, unhiding, and viewing hidden transactions require bcrypt password verification on the backend.
 
 Response Structure:
-- transaction_id
-- sender_vpa
-- receiver_vpa
-- amount
-- status
-- created_at
-- type
+- `transaction_id`
+- `sender_vpa`
+- `receiver_vpa`
+- `amount`
+- `status`
+- `created_at`
+- `type`
 
 Transaction Type Logic:
-- If sender_vpa matches the requested VPA, the transaction type is DEBIT.
-- If receiver_vpa matches the requested VPA, the transaction type is CREDIT.
-
-Key Design Decisions:
-- The backend does not perform JOIN logic.
-- The database handles data composition via the view.
-- The backend focuses on validation, formatting, and response generation.
-
-Benefits:
-- Cleaner backend code.
-- Improved query readability.
-- Better separation of concerns between the database and API layer.
+- If `sender_vpa` matches the requested VPA, the transaction type is `DEBIT`.
+- If `receiver_vpa` matches the requested VPA, the transaction type is `CREDIT`.
