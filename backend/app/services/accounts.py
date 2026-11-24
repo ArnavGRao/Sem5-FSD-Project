@@ -1,132 +1,131 @@
-import mysql.connector
-from mysql.connector import errorcode
+from pymongo import ReturnDocument
+from pymongo.database import Database
+from pymongo.errors import DuplicateKeyError, PyMongoError, WriteError
 
-from app.core.db import get_connection
-from app.core.schema_assumptions import build_account_insert_sql
+from app.core.db import (
+    ACCOUNTS_COLLECTION,
+    USERS_COLLECTION,
+    format_decimal,
+    get_collection,
+    get_database,
+    parse_object_id,
+    to_decimal128,
+    utc_now,
+)
 from app.core.service_errors import ServiceError
 from app.models.requests import AccountCreateRequest
 
 
-def create_account(payload: AccountCreateRequest) -> int:
-    query = """
-    INSERT INTO Accounts (user_id, vpa, balance, status)
-    VALUES (%s, %s, %s, %s)
-    """
-    user_id = payload.user_id
-    vpa = payload.vpa
-    balance = payload.initial_balance
-    status = "Active"
-    check_constraint_errno = getattr(errorcode, "ER_CHECK_CONSTRAINT_VIOLATED", 3819)
+def create_account(payload: AccountCreateRequest, db: Database | None = None) -> str:
+    user_oid = parse_object_id(payload.user_id, "user_id")
+    target_db = db if db is not None else get_database()
+    users = get_collection(USERS_COLLECTION, target_db)
+    accounts = get_collection(ACCOUNTS_COLLECTION, target_db)
 
     try:
-        with get_connection() as connection:
-            cursor = connection.cursor(prepared=True)
-            try:
-                cursor.execute("SELECT user_id FROM Users WHERE user_id = %s", (user_id,))
-                user = cursor.fetchone()
-                if not user:
-                    raise ServiceError(status_code=404, detail="User does not exist for the provided user_id.")
+        # Referential integrity check (FRA.3): account must reference an existing user.
+        if users.find_one({"_id": user_oid}, {"_id": 1}) is None:
+            raise ServiceError(
+                status_code=404,
+                detail="User does not exist for the provided user_id.",
+            )
 
-                cursor.execute(query, (user_id, vpa, balance, status))
-                connection.commit()
-                return cursor.lastrowid
-            finally:
-                cursor.close()
-    except mysql.connector.IntegrityError as err:
-        if err.errno == errorcode.ER_DUP_ENTRY:
-            message = (err.msg or "").lower()
-            if "vpa" in message:
-                raise ServiceError(status_code=409, detail="VPA already exists.") from err
-            raise ServiceError(status_code=409, detail="Duplicate account data.") from err
+        now = utc_now()
+        result = accounts.insert_one(
+            {
+                "user_id": user_oid,
+                "vpa": payload.vpa,
+                "balance": to_decimal128(payload.initial_balance),
+                "status": "Active",
+                "hidden_transaction_ids": [],
+                "pending_transactions": [],
+                "created_at": now,
+            }
+        )
 
-        if err.errno == errorcode.ER_NO_REFERENCED_ROW_2:
-            raise ServiceError(status_code=400, detail="User does not exist for the provided user_id.") from err
+        # Equivalent of create_account_trigger: update owning user's last_active timestamp.
+        users.update_one({"_id": user_oid}, {"$set": {"last_active": now}})
 
-        if err.errno == check_constraint_errno:
+        return str(result.inserted_id)
+    except ServiceError:
+        raise
+    except DuplicateKeyError as err:
+        message = str(err).lower()
+        if "vpa" in message:
+            raise ServiceError(status_code=409, detail="VPA already exists.") from err
+        raise ServiceError(status_code=409, detail="Duplicate account data.") from err
+    except WriteError as err:
+        if err.code == 121:
             raise ServiceError(status_code=400, detail="Check constraint violated.") from err
-
-        raise ServiceError(status_code=400, detail="Invalid account input for current DB schema.") from err
-    except mysql.connector.Error as err:
         raise ServiceError(
             status_code=500,
-            detail=f"Database failure during account creation: {err.msg}",
+            detail=f"Database failure during account creation: {err}",
+        ) from err
+    except PyMongoError as err:
+        raise ServiceError(
+            status_code=500,
+            detail=f"Database failure during account creation: {err}",
         ) from err
 
 
-def add_balance(account_id: int, amount: object) -> dict[str, object]:
-    """Add balance to an account (test/admin feature)"""
-    query = """
-    UPDATE Accounts
-    SET balance = balance + %s
-    WHERE account_id = %s
-    """
+def add_balance(account_id: str, amount: object, db: Database | None = None) -> dict[str, object]:
+    """Atomically increment an account's balance (test/admin feature)."""
+    account_oid = parse_object_id(account_id, "account_id")
+    target_db = db if db is not None else get_database()
+    accounts = get_collection(ACCOUNTS_COLLECTION, target_db)
 
     try:
-        with get_connection() as connection:
-            cursor = connection.cursor(dictionary=True)
-            try:
-                # Verify account exists
-                cursor.execute("SELECT account_id, balance FROM Accounts WHERE account_id = %s", (account_id,))
-                account = cursor.fetchone()
-                if not account:
-                    raise ServiceError(status_code=404, detail="Account not found.")
+        updated_account = accounts.find_one_and_update(
+            {"_id": account_oid},
+            {"$inc": {"balance": to_decimal128(amount)}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if updated_account is None:
+            raise ServiceError(status_code=404, detail="Account not found.")
 
-                # Update balance
-                cursor.execute(query, (amount, account_id))
-                connection.commit()
-
-                # Fetch updated balance
-                cursor.execute("SELECT account_id, balance FROM Accounts WHERE account_id = %s", (account_id,))
-                updated_account = cursor.fetchone()
-
-                return {
-                    "account_id": updated_account["account_id"],
-                    "new_balance": str(updated_account["balance"]),
-                }
-            finally:
-                cursor.close()
+        return {
+            "account_id": str(updated_account["_id"]),
+            "new_balance": format_decimal(updated_account["balance"]),
+        }
     except ServiceError:
         raise
-    except mysql.connector.Error as err:
+    except WriteError as err:
+        if err.code == 121:
+            raise ServiceError(status_code=400, detail="Check constraint violated.") from err
         raise ServiceError(
             status_code=500,
-            detail=f"Database failure while adding balance: {err.msg}",
+            detail=f"Database failure while adding balance: {err}",
+        ) from err
+    except PyMongoError as err:
+        raise ServiceError(
+            status_code=500,
+            detail=f"Database failure while adding balance: {err}",
         ) from err
 
 
-def get_account_details(account_id: int) -> dict[str, object]:
-    """Get current account details including balance"""
+def get_account_details(account_id: str, db: Database | None = None) -> dict[str, object]:
+    """Get current account details including balance."""
+    account_oid = parse_object_id(account_id, "account_id")
+    target_db = db if db is not None else get_database()
+    accounts = get_collection(ACCOUNTS_COLLECTION, target_db, durable=False)
+
     try:
-        with get_connection() as connection:
-            cursor = connection.cursor(dictionary=True)
-            try:
-                cursor.execute(
-                    """
-                    SELECT account_id, user_id, vpa, balance, status, created_at
-                    FROM Accounts
-                    WHERE account_id = %s
-                    """,
-                    (account_id,),
-                )
-                account = cursor.fetchone()
-                
-                if not account:
-                    raise ServiceError(status_code=404, detail="Account not found.")
-                
-                return {
-                    "account_id": account["account_id"],
-                    "user_id": account["user_id"],
-                    "vpa": account["vpa"],
-                    "balance": str(account["balance"]),
-                    "status": account["status"],
-                    "created_at": str(account["created_at"]),
-                }
-            finally:
-                cursor.close()
+        account = accounts.find_one({"_id": account_oid})
+        if account is None:
+            raise ServiceError(status_code=404, detail="Account not found.")
+
+        return {
+            "account_id": str(account["_id"]),
+            "user_id": str(account["user_id"]),
+            "vpa": account["vpa"],
+            "balance": format_decimal(account["balance"]),
+            "status": account["status"],
+            "created_at": account["created_at"].isoformat(),
+        }
     except ServiceError:
         raise
-    except mysql.connector.Error as err:
+    except PyMongoError as err:
         raise ServiceError(
             status_code=500,
-            detail=f"Database failure while fetching account: {err.msg}",
+            detail=f"Database failure while fetching account: {err}",
         ) from err

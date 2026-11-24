@@ -1,12 +1,33 @@
+from contextlib import asynccontextmanager
+import logging
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from pymongo.errors import PyMongoError
 
+from app.core.db import close_client, ensure_database_setup
 from app.routers import accounts, auth, health, transactions, users
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    try:
+        ensure_database_setup()
+    except PyMongoError as err:
+        logger.warning("MongoDB setup deferred because database is unreachable at startup: %s", err)
+    try:
+        yield
+    finally:
+        close_client()
+
 
 app = FastAPI(
     title="UPI Transaction System API",
-    version="0.1.0",
-    description="Backend API for DBMS semester project (Task 4 scaffold).",
+    version="0.2.0",
+    description="MongoDB-backed FastAPI backend for the Database-Centric UPI Transaction System.",
+    lifespan=lifespan,
 )
 
 app.add_middleware(

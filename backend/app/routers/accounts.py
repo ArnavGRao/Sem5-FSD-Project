@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException, status
 
 from app.core.service_errors import ServiceError
 from app.models.requests import AccountCreateRequest, AddBalanceRequest
-from app.services.accounts import create_account, add_balance, get_account_details
+from app.services.accounts import add_balance, create_account, get_account_details
 
 router = APIRouter()
 
@@ -21,18 +21,20 @@ def create(payload: AccountCreateRequest) -> dict[str, object]:
 
 
 @router.get("/{account_id}")
-def get_account(account_id: int) -> dict[str, object]:
-    """Get account details including current balance"""
+def get_account(account_id: str) -> dict[str, object]:
+    """Get account details including current balance."""
     try:
-        result = get_account_details(account_id)
-        return result
+        return get_account_details(account_id)
     except ServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.post("/{account_id}/add-balance")
-def add_balance_to_account(account_id: int, payload: AddBalanceRequest) -> dict[str, object]:
-    """Add balance to an account (for testing/demo purposes)"""
+def add_balance_to_account(account_id: str, payload: AddBalanceRequest) -> dict[str, object]:
+    """Add balance to an account (for testing/demo purposes)."""
+    if payload.account_id is not None and payload.account_id != account_id:
+        raise HTTPException(status_code=400, detail="Path account_id does not match request body.")
+
     try:
         result = add_balance(account_id, payload.amount)
         return {

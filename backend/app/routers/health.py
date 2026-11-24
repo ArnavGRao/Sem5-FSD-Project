@@ -1,8 +1,7 @@
 from fastapi import APIRouter
+from pymongo.errors import PyMongoError
 
-import mysql.connector
-
-from app.core.db import get_connection
+from app.core.db import get_database
 
 router = APIRouter()
 
@@ -15,15 +14,9 @@ def health_check() -> dict[str, str]:
 @router.get("/health/db")
 def health_db_check() -> dict[str, str]:
     try:
-        with get_connection() as connection:
-            cursor = connection.cursor(prepared=True)
-            try:
-                cursor.execute("SELECT 1")
-                cursor.fetchone()
-            finally:
-                cursor.close()
+        get_database().command("ping")
         return {"status": "ok", "database": "connected"}
-    except mysql.connector.Error as err:
+    except PyMongoError as err:
         return {
             "status": "error",
             "database": "not connected",
