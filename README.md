@@ -1,4 +1,4 @@
-# Sem4-DBMS-Project
+# Sem5-FSD-Project
 
 This repository contains a frontend and backend for the DBMS project.
 
